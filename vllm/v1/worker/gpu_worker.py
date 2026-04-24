@@ -511,6 +511,23 @@ class Worker(WorkerBase):
             self.model_runner.update_max_model_len(max_model_len)
         logger.debug("Updated max_model_len to %d", max_model_len)
 
+    def update_runtime_limits(
+        self,
+        *,
+        max_num_batched_tokens: int,
+        max_num_seqs: int,
+        max_model_len: int,
+    ) -> None:
+        self.model_config.max_model_len = max_model_len
+        self.scheduler_config.max_num_batched_tokens = max_num_batched_tokens
+        self.scheduler_config.max_num_seqs = max_num_seqs
+        if self.model_runner is not None:
+            self.model_runner.update_runtime_limits(
+                max_num_batched_tokens=max_num_batched_tokens,
+                max_num_seqs=max_num_seqs,
+                max_model_len=max_model_len,
+            )
+
     @instrument(span_name="Allocate KV cache")
     def initialize_from_config(self, kv_cache_config: KVCacheConfig) -> None:
         """Allocate GPU KV cache with the specified kv_cache_config."""

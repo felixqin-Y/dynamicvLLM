@@ -219,6 +219,16 @@ class EngineClient(ABC):
         """Perform a collective RPC call to the given path."""
         raise NotImplementedError
 
+    async def update_runtime_config(
+        self, updates: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Apply live runtime scheduler limits within the boot-time envelope."""
+        raise NotImplementedError
+
+    async def get_active_request_progress(self) -> dict[str, Any]:
+        """Return active request progress from the live engine."""
+        raise NotImplementedError
+
     async def get_supported_tasks(self) -> tuple[SupportedTask, ...]:
         """Get supported tasks"""
         raise NotImplementedError

@@ -436,6 +436,11 @@ class OutputProcessor:
     def has_unfinished_requests(self) -> bool:
         return len(self.request_states) > 0
 
+    def update_stream_interval(self, stream_interval: int) -> None:
+        self.stream_interval = stream_interval
+        for req_state in self.request_states.values():
+            req_state.stream_interval = stream_interval
+
     def propagate_error(self, e: Exception):
         """Propagate error to all generate() tasks."""
 

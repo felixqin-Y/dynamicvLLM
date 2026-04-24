@@ -219,6 +219,30 @@ def test_select_common_block_size_uses_largest_shared_int():
     assert selected_size == 64
 
 
+def test_update_runtime_limits_updates_active_model_runner_limits(model_runner):
+    model_runner.update_runtime_limits(
+        max_num_batched_tokens=256,
+        max_num_seqs=4,
+        max_model_len=384,
+    )
+
+    assert model_runner.max_num_tokens == 256
+    assert model_runner.max_num_reqs == 4
+    assert model_runner.max_model_len == 384
+    assert model_runner.input_batch.max_num_batched_tokens == 256
+    assert model_runner.input_batch.max_num_reqs == 4
+    assert model_runner.input_batch.max_model_len == 384
+
+
+def test_update_runtime_limits_rejects_capacity_violation(model_runner):
+    with pytest.raises(ValueError, match="max_num_seqs exceeds boot-time capacity"):
+        model_runner.update_runtime_limits(
+            max_num_batched_tokens=256,
+            max_num_seqs=model_runner.max_num_reqs_capacity + 1,
+            max_model_len=384,
+        )
+
+
 def test_select_common_block_size_no_valid_option():
     backend_a = _make_mock_backend_for_kernel_block_size([64])
     backend_b = _make_mock_backend_for_kernel_block_size([MultipleOf(16)])

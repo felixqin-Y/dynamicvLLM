@@ -644,6 +644,190 @@ class EngineCore:
         """Return whether the scheduler is in any pause state."""
         return self.scheduler.pause_state != PauseState.UNPAUSED
 
+    def _runtime_config_snapshot(self) -> dict[str, object]:
+        scheduler_config = self.vllm_config.scheduler_config
+        return {
+            "max_num_batched_tokens": scheduler_config.max_num_batched_tokens,
+            "max_num_seqs": scheduler_config.max_num_seqs,
+            "max_model_len": self.vllm_config.model_config.max_model_len,
+            "max_num_partial_prefills": scheduler_config.max_num_partial_prefills,
+            "max_long_partial_prefills": scheduler_config.max_long_partial_prefills,
+            "long_prefill_token_threshold": scheduler_config.long_prefill_token_threshold,
+            "enable_chunked_prefill": scheduler_config.enable_chunked_prefill,
+            "scheduler_reserve_full_isl": scheduler_config.scheduler_reserve_full_isl,
+            "stream_interval": scheduler_config.stream_interval,
+        }
+
+    def update_runtime_config(self, updates: dict[str, object]) -> dict[str, object]:
+        if not isinstance(updates, dict):
+            raise TypeError("Runtime config update payload must be a dict.")
+        allowed_fields = {
+            "max_num_batched_tokens",
+            "max_num_seqs",
+            "max_model_len",
+            "max_num_partial_prefills",
+            "max_long_partial_prefills",
+            "long_prefill_token_threshold",
+            "enable_chunked_prefill",
+            "scheduler_reserve_full_isl",
+            "stream_interval",
+        }
+        unknown_fields = sorted(set(updates) - allowed_fields)
+        if unknown_fields:
+            raise ValueError(
+                "Unsupported runtime config fields: "
+                + ", ".join(unknown_fields)
+            )
+
+        current = self._runtime_config_snapshot()
+        next_config = {**current, **updates}
+        capacities = {
+            "max_num_batched_tokens": self.scheduler.max_num_batched_tokens_capacity,
+            "max_num_seqs": self.scheduler.max_num_running_reqs_capacity,
+            "max_model_len": self.scheduler.max_model_len_capacity,
+        }
+
+        int_fields = (
+            "max_num_batched_tokens",
+            "max_num_seqs",
+            "max_model_len",
+            "max_num_partial_prefills",
+            "max_long_partial_prefills",
+            "long_prefill_token_threshold",
+            "stream_interval",
+        )
+        bool_fields = (
+            "enable_chunked_prefill",
+            "scheduler_reserve_full_isl",
+        )
+        for field in int_fields:
+            try:
+                next_config[field] = int(next_config[field])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{field} must be an integer.") from exc
+            if next_config[field] < 1:
+                raise ValueError(f"{field} must be >= 1.")
+        for field in bool_fields:
+            next_config[field] = bool(next_config[field])
+
+        if next_config["max_num_batched_tokens"] > capacities["max_num_batched_tokens"]:
+            raise ValueError(
+                "max_num_batched_tokens exceeds boot-time envelope: "
+                f"{next_config['max_num_batched_tokens']} > {capacities['max_num_batched_tokens']}"
+            )
+        if next_config["max_num_seqs"] > capacities["max_num_seqs"]:
+            raise ValueError(
+                "max_num_seqs exceeds boot-time envelope: "
+                f"{next_config['max_num_seqs']} > {capacities['max_num_seqs']}"
+            )
+        if next_config["max_model_len"] > capacities["max_model_len"]:
+            raise ValueError(
+                "max_model_len exceeds boot-time envelope: "
+                f"{next_config['max_model_len']} > {capacities['max_model_len']}"
+            )
+        if next_config["max_num_batched_tokens"] < next_config["max_num_seqs"]:
+            raise ValueError(
+                "max_num_batched_tokens must be greater than or equal to max_num_seqs."
+            )
+        if (
+            not next_config["enable_chunked_prefill"]
+            and next_config["max_num_batched_tokens"] < next_config["max_model_len"]
+        ):
+            raise ValueError(
+                "Disabling chunked prefill requires max_num_batched_tokens >= max_model_len."
+            )
+        if (
+            next_config["max_num_partial_prefills"] > 1
+            and not next_config["enable_chunked_prefill"]
+        ):
+            raise ValueError(
+                "Chunked prefill must be enabled when max_num_partial_prefills > 1."
+            )
+        if (
+            next_config["max_long_partial_prefills"]
+            > next_config["max_num_partial_prefills"]
+        ):
+            raise ValueError(
+                "max_long_partial_prefills must be <= max_num_partial_prefills."
+            )
+        if (
+            next_config["long_prefill_token_threshold"]
+            > next_config["max_model_len"]
+        ):
+            raise ValueError(
+                "long_prefill_token_threshold cannot exceed max_model_len."
+            )
+
+        running_count = len(self.scheduler.running)
+        if next_config["max_num_seqs"] < max(1, running_count):
+            raise ValueError(
+                "max_num_seqs cannot be reduced below the number of currently running requests."
+            )
+        if next_config["max_num_batched_tokens"] < max(1, running_count):
+            raise ValueError(
+                "max_num_batched_tokens cannot be reduced below the current running request count."
+            )
+        active_context = max(
+            (request.num_tokens for request in self.scheduler.requests.values()),
+            default=0,
+        )
+        if active_context > next_config["max_model_len"]:
+            raise ValueError(
+                "max_model_len cannot be reduced below the active request context footprint."
+            )
+
+        worker_update = {
+            "max_num_batched_tokens": next_config["max_num_batched_tokens"],
+            "max_num_seqs": next_config["max_num_seqs"],
+            "max_model_len": next_config["max_model_len"],
+        }
+        self.collective_rpc("update_runtime_limits", kwargs=worker_update)
+        self.scheduler.update_runtime_limits(
+            max_num_batched_tokens=next_config["max_num_batched_tokens"],
+            max_num_seqs=next_config["max_num_seqs"],
+            max_model_len=next_config["max_model_len"],
+            max_num_partial_prefills=next_config["max_num_partial_prefills"],
+            max_long_partial_prefills=next_config["max_long_partial_prefills"],
+            long_prefill_token_threshold=next_config["long_prefill_token_threshold"],
+            enable_chunked_prefill=next_config["enable_chunked_prefill"],
+            scheduler_reserve_full_isl=next_config["scheduler_reserve_full_isl"],
+        )
+        self.vllm_config.scheduler_config.stream_interval = next_config["stream_interval"]
+
+        return {
+            "active": self._runtime_config_snapshot(),
+            "capacities": capacities,
+        }
+
+    def active_request_progress(self) -> dict[str, object]:
+        requests: list[dict[str, object]] = []
+        for request in self.scheduler.requests.values():
+            prompt_tokens_computed = min(
+                request.num_prompt_tokens,
+                max(0, request.num_computed_tokens),
+            )
+            requests.append(
+                {
+                    "request_id": request.request_id,
+                    "status": request.status.name,
+                    "num_prompt_tokens": request.num_prompt_tokens,
+                    "num_computed_tokens": request.num_computed_tokens,
+                    "num_output_tokens": request.num_output_tokens,
+                    "num_total_tokens": request.num_tokens,
+                    "max_output_tokens": request.max_tokens,
+                    "remaining_prompt_tokens": max(
+                        0,
+                        request.num_prompt_tokens - prompt_tokens_computed,
+                    ),
+                    "remaining_decode_tokens": max(
+                        0,
+                        request.max_tokens - request.num_output_tokens,
+                    ),
+                }
+            )
+        requests.sort(key=lambda item: str(item["request_id"]))
+        return {"requests": requests}
+
     def sleep(self, level: int = 1, mode: PauseMode = "abort") -> None | Future:
         """Put the engine to sleep at the specified level.
 

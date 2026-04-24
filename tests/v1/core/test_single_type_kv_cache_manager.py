@@ -14,9 +14,14 @@ from vllm.v1.core.kv_cache_utils import (
 )
 from vllm.v1.core.single_type_kv_cache_manager import (
     ChunkedLocalAttentionManager,
+    MambaManager,
     SlidingWindowManager,
 )
-from vllm.v1.kv_cache_interface import ChunkedLocalAttentionSpec, SlidingWindowSpec
+from vllm.v1.kv_cache_interface import (
+    ChunkedLocalAttentionSpec,
+    MambaSpec,
+    SlidingWindowSpec,
+)
 
 pytestmark = pytest.mark.cpu_test
 
@@ -396,6 +401,38 @@ def test_evictable_cached_blocks_not_double_allocated():
     )
     assert len(new_blocks) == 1
     assert len(manager.req_to_blocks[request_id]) == 2
+
+
+def test_mamba_align_allocate_new_blocks_tolerates_speculative_shrink():
+    block_size = 2
+    block_pool = BlockPool(
+        num_gpu_blocks=100, enable_caching=True, hash_block_size=block_size
+    )
+    manager = MambaManager(
+        MambaSpec(
+            block_size=block_size,
+            shapes=((1, 1),),
+            dtypes=(torch.float32,),
+            mamba_cache_mode="align",
+            num_speculative_blocks=1,
+        ),
+        block_pool=block_pool,
+        enable_caching=True,
+        kv_cache_group_id=0,
+    )
+
+    request_id = "req"
+    manager.req_to_blocks[request_id] = list(block_pool.blocks[1:6])
+    manager._allocated_block_reqs.add(request_id)
+
+    new_blocks = manager.allocate_new_blocks(
+        request_id,
+        num_tokens=0,
+        num_tokens_main_model=6,
+    )
+
+    assert new_blocks == []
+    assert len(manager.req_to_blocks[request_id]) == 5
 
 
 def test_chunked_local_attention_get_num_blocks_to_allocate():

@@ -109,6 +109,12 @@ class Scheduler(SchedulerInterface):
             else self.scheduler_config.max_num_batched_tokens
         )
         self.max_model_len = vllm_config.model_config.max_model_len
+        self.max_num_batched_tokens_capacity = (
+            self.scheduler_config.max_num_batched_tokens
+        )
+        self.max_num_running_reqs_capacity = self.max_num_running_reqs
+        self.max_num_scheduled_tokens_capacity = self.max_num_scheduled_tokens
+        self.max_model_len_capacity = self.max_model_len
         self.enable_kv_cache_events = (
             self.kv_events_config is not None
             and self.kv_events_config.enable_kv_cache_events
@@ -294,6 +300,84 @@ class Scheduler(SchedulerInterface):
             )
 
         self._pause_state: PauseState = PauseState.UNPAUSED
+
+    def _scheduled_token_delta(self, max_num_seqs: int) -> int:
+        speculative_config = getattr(self.vllm_config, "speculative_config", None)
+        if speculative_config is None:
+            return 0
+        return (
+            speculative_config.max_num_new_slots_for_drafting * max(1, max_num_seqs)
+        )
+
+    def _effective_scheduled_token_capacity(
+        self,
+        *,
+        max_num_batched_tokens: int,
+        max_num_seqs: int,
+    ) -> int:
+        return max(
+            1,
+            max_num_batched_tokens - self._scheduled_token_delta(max_num_seqs),
+        )
+
+    def update_runtime_limits(
+        self,
+        *,
+        max_num_batched_tokens: int,
+        max_num_seqs: int,
+        max_model_len: int,
+        max_num_partial_prefills: int,
+        max_long_partial_prefills: int,
+        long_prefill_token_threshold: int,
+        enable_chunked_prefill: bool,
+        scheduler_reserve_full_isl: bool,
+    ) -> None:
+        if max_num_batched_tokens > self.max_num_batched_tokens_capacity:
+            raise ValueError(
+                "Requested max_num_batched_tokens exceeds boot-time capacity: "
+                f"{max_num_batched_tokens} > {self.max_num_batched_tokens_capacity}"
+            )
+        if max_num_seqs > self.max_num_running_reqs_capacity:
+            raise ValueError(
+                "Requested max_num_seqs exceeds boot-time capacity: "
+                f"{max_num_seqs} > {self.max_num_running_reqs_capacity}"
+            )
+        if max_model_len > self.max_model_len_capacity:
+            raise ValueError(
+                "Requested max_model_len exceeds boot-time capacity: "
+                f"{max_model_len} > {self.max_model_len_capacity}"
+            )
+        effective_scheduled_tokens = self._effective_scheduled_token_capacity(
+            max_num_batched_tokens=max_num_batched_tokens,
+            max_num_seqs=max_num_seqs,
+        )
+        if effective_scheduled_tokens <= 0:
+            raise ValueError(
+                "Requested runtime limits do not leave any schedulable tokens after "
+                "accounting for speculative drafting slots."
+            )
+        self.max_num_running_reqs = max_num_seqs
+        self.max_num_scheduled_tokens_capacity = self._effective_scheduled_token_capacity(
+            max_num_batched_tokens=self.max_num_batched_tokens_capacity,
+            max_num_seqs=max_num_seqs,
+        )
+        self.max_num_scheduled_tokens = min(
+            self.max_num_scheduled_tokens_capacity,
+            effective_scheduled_tokens,
+        )
+        self.max_model_len = max_model_len
+        self.scheduler_config.max_num_batched_tokens = max_num_batched_tokens
+        self.scheduler_config.max_num_seqs = max_num_seqs
+        self.scheduler_config.max_num_scheduled_tokens = self.max_num_scheduled_tokens
+        self.scheduler_config.max_num_partial_prefills = max_num_partial_prefills
+        self.scheduler_config.max_long_partial_prefills = max_long_partial_prefills
+        self.scheduler_config.long_prefill_token_threshold = long_prefill_token_threshold
+        self.scheduler_config.enable_chunked_prefill = enable_chunked_prefill
+        self.scheduler_config.scheduler_reserve_full_isl = scheduler_reserve_full_isl
+        self.vllm_config.model_config.max_model_len = max_model_len
+        self.kv_cache_manager.max_model_len = max_model_len
+        self.kv_cache_manager.coordinator.max_model_len = max_model_len
+        self.scheduler_reserve_full_isl = scheduler_reserve_full_isl
 
     def _mamba_block_aligned_split(
         self,

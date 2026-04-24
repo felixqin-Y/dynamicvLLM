@@ -941,6 +941,69 @@ class AsyncLLM(EngineClient):
             method, timeout, args, kwargs
         )
 
+    async def update_runtime_config(
+        self, updates: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        result = await self.engine_core.call_utility_async(
+            "update_runtime_config", dict(updates)
+        )
+        if not isinstance(result, dict):
+            raise TypeError(
+                "Engine update_runtime_config utility returned a non-dict payload."
+            )
+        active = result.get("active", {})
+        if not isinstance(active, dict):
+            raise TypeError(
+                "Engine update_runtime_config utility returned invalid active payload."
+            )
+        scheduler_config = self.vllm_config.scheduler_config
+        model_config = self.vllm_config.model_config
+        if "max_num_batched_tokens" in active:
+            scheduler_config.max_num_batched_tokens = int(active["max_num_batched_tokens"])
+        if "max_num_seqs" in active:
+            scheduler_config.max_num_seqs = int(active["max_num_seqs"])
+        if "max_model_len" in active:
+            model_config.max_model_len = int(active["max_model_len"])
+        if "max_num_partial_prefills" in active:
+            scheduler_config.max_num_partial_prefills = int(
+                active["max_num_partial_prefills"]
+            )
+        if "max_long_partial_prefills" in active:
+            scheduler_config.max_long_partial_prefills = int(
+                active["max_long_partial_prefills"]
+            )
+        if "long_prefill_token_threshold" in active:
+            scheduler_config.long_prefill_token_threshold = int(
+                active["long_prefill_token_threshold"]
+            )
+        if "enable_chunked_prefill" in active:
+            scheduler_config.enable_chunked_prefill = bool(
+                active["enable_chunked_prefill"]
+            )
+        if "scheduler_reserve_full_isl" in active:
+            scheduler_config.scheduler_reserve_full_isl = bool(
+                active["scheduler_reserve_full_isl"]
+            )
+        if "stream_interval" in active:
+            scheduler_config.stream_interval = int(active["stream_interval"])
+            self.output_processor.update_stream_interval(
+                scheduler_config.stream_interval
+            )
+        return result
+
+    async def get_active_request_progress(self) -> dict[str, Any]:
+        result = await self.engine_core.call_utility_async("active_request_progress")
+        if not isinstance(result, dict):
+            raise TypeError(
+                "Engine active_request_progress utility returned a non-dict payload."
+            )
+        requests = result.get("requests")
+        if not isinstance(requests, list):
+            raise TypeError(
+                "Engine active_request_progress utility returned invalid requests payload."
+            )
+        return result
+
     async def wait_for_requests_to_drain(self, drain_timeout: int = 300):
         """Wait for all requests to be drained."""
         start_time = time.time()

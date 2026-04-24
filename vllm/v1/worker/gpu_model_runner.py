@@ -439,6 +439,9 @@ class GPUModelRunner(
         self.dcp_rank = 0 if self.dcp_world_size <= 1 else get_dcp_group().rank_in_group
         self.max_num_tokens = scheduler_config.max_num_batched_tokens
         self.max_num_reqs = scheduler_config.max_num_seqs
+        self.max_model_len_capacity = self.max_model_len
+        self.max_num_tokens_capacity = self.max_num_tokens
+        self.max_num_reqs_capacity = self.max_num_reqs
 
         # Broadcast PP output for external_launcher (torchrun)
         # to make sure we are synced across pp ranks
@@ -859,6 +862,38 @@ class GPUModelRunner(
             draft_config = self.speculative_config.draft_model_config
             if draft_config is None or draft_config.max_model_len is None:
                 self.effective_drafter_max_model_len = self.max_model_len
+
+    def update_runtime_limits(
+        self,
+        *,
+        max_num_batched_tokens: int,
+        max_num_seqs: int,
+        max_model_len: int,
+    ) -> None:
+        if max_num_batched_tokens > self.max_num_tokens_capacity:
+            raise ValueError(
+                "Requested max_num_batched_tokens exceeds boot-time capacity: "
+                f"{max_num_batched_tokens} > {self.max_num_tokens_capacity}"
+            )
+        if max_num_seqs > self.max_num_reqs_capacity:
+            raise ValueError(
+                "Requested max_num_seqs exceeds boot-time capacity: "
+                f"{max_num_seqs} > {self.max_num_reqs_capacity}"
+            )
+        if max_model_len > self.max_model_len_capacity:
+            raise ValueError(
+                "Requested max_model_len exceeds boot-time capacity: "
+                f"{max_model_len} > {self.max_model_len_capacity}"
+            )
+
+        self.max_num_tokens = max_num_batched_tokens
+        self.max_num_reqs = max_num_seqs
+        self.update_max_model_len(max_model_len)
+
+        if hasattr(self, "input_batch"):
+            self.input_batch.max_num_reqs = max_num_seqs
+            self.input_batch.max_model_len = max(max_model_len, self.max_encoder_len)
+            self.input_batch.max_num_batched_tokens = max_num_batched_tokens
 
     def reset_mm_cache(self) -> None:
         """

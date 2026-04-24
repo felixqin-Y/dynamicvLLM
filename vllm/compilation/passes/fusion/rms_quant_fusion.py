@@ -79,7 +79,7 @@ QUANT_OPS: dict[QuantKey, OpOverload] = {
 }
 if current_platform.is_cuda() and hasattr(torch.ops._C, "scaled_fp4_quant"):
     QUANT_OPS[kNvfp4Dynamic] = torch.ops._C.scaled_fp4_quant.out
-if current_platform.is_cuda():
+if current_platform.is_cuda() and hasattr(torch.ops._C, "per_token_group_fp8_quant"):
     QUANT_OPS[kFp8Dynamic128Sym] = torch.ops._C.per_token_group_fp8_quant.default  # noqa: E501
     QUANT_OPS[kFp8Dynamic64Sym] = torch.ops._C.per_token_group_fp8_quant.default  # noqa: E501
 
@@ -114,19 +114,24 @@ FUSED_OPS: dict[FusedRMSQuantKey, OpOverload] = {
     FusedRMSQuantKey(
         kFp8DynamicTokenSym, True
     ): torch.ops._C.rms_norm_dynamic_per_token_quant.default,  # noqa: E501
-    FusedRMSQuantKey(
-        kFp8Dynamic128Sym, False
-    ): torch.ops._C.rms_norm_per_block_quant.default,  # noqa: E501
-    FusedRMSQuantKey(
-        kFp8Dynamic128Sym, True
-    ): torch.ops._C.rms_norm_per_block_quant.default,  # noqa: E501
-    FusedRMSQuantKey(
-        kFp8Dynamic64Sym, False
-    ): torch.ops._C.rms_norm_per_block_quant.default,  # noqa: E501
-    FusedRMSQuantKey(
-        kFp8Dynamic64Sym, True
-    ): torch.ops._C.rms_norm_per_block_quant.default,  # noqa: E501
 }
+if hasattr(torch.ops._C, "rms_norm_per_block_quant"):
+    FUSED_OPS.update(
+        {
+            FusedRMSQuantKey(
+                kFp8Dynamic128Sym, False
+            ): torch.ops._C.rms_norm_per_block_quant.default,
+            FusedRMSQuantKey(
+                kFp8Dynamic128Sym, True
+            ): torch.ops._C.rms_norm_per_block_quant.default,
+            FusedRMSQuantKey(
+                kFp8Dynamic64Sym, False
+            ): torch.ops._C.rms_norm_per_block_quant.default,
+            FusedRMSQuantKey(
+                kFp8Dynamic64Sym, True
+            ): torch.ops._C.rms_norm_per_block_quant.default,
+        }
+    )
 
 
 class RMSNormQuantPattern:

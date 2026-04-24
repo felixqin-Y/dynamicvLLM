@@ -126,6 +126,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         self.max_model_len = self.model_config.max_model_len
         self.max_num_tokens = self.scheduler_config.max_num_batched_tokens
         self.max_num_reqs = self.scheduler_config.max_num_seqs
+        self.max_model_len_capacity = self.max_model_len
+        self.max_num_tokens_capacity = self.max_num_tokens
+        self.max_num_reqs_capacity = self.max_num_reqs
         self.is_encoder_decoder = self.model_config.is_encoder_decoder
 
         self.use_async_scheduling = self.scheduler_config.async_scheduling
@@ -240,6 +243,33 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         self.eplb = EPLBController(self.parallel_config, self.device)
 
     def update_max_model_len(self, max_model_len: int) -> None:
+        self.max_model_len = max_model_len
+        self.req_states.max_model_len = max_model_len
+
+    def update_runtime_limits(
+        self,
+        *,
+        max_num_batched_tokens: int,
+        max_num_seqs: int,
+        max_model_len: int,
+    ) -> None:
+        if max_num_batched_tokens > self.max_num_tokens_capacity:
+            raise ValueError(
+                "Requested max_num_batched_tokens exceeds boot-time capacity: "
+                f"{max_num_batched_tokens} > {self.max_num_tokens_capacity}"
+            )
+        if max_num_seqs > self.max_num_reqs_capacity:
+            raise ValueError(
+                "Requested max_num_seqs exceeds boot-time capacity: "
+                f"{max_num_seqs} > {self.max_num_reqs_capacity}"
+            )
+        if max_model_len > self.max_model_len_capacity:
+            raise ValueError(
+                "Requested max_model_len exceeds boot-time capacity: "
+                f"{max_model_len} > {self.max_model_len_capacity}"
+            )
+        self.max_num_tokens = max_num_batched_tokens
+        self.max_num_reqs = max_num_seqs
         self.max_model_len = max_model_len
         self.req_states.max_model_len = max_model_len
 

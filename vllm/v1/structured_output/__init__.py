@@ -55,6 +55,7 @@ class StructuredOutputManager:
         self._full_mask = torch.tensor(-1, dtype=torch.int32)
 
         max_batch_size = self.vllm_config.scheduler_config.max_num_seqs
+        self.max_batch_capacity = max_batch_size
         self.fill_bitmask_parallel_threshold = 128
         if self.fill_bitmask_parallel_threshold < max_batch_size:
             self.fill_bitmask_parallel_batch_size = 16
@@ -201,7 +202,7 @@ class StructuredOutputManager:
 
         if self._grammar_bitmask is None:
             assert self.backend is not None
-            max_batch_size = self.vllm_config.scheduler_config.max_num_seqs
+            max_batch_size = self.max_batch_capacity
 
             # Allocate a bitmask for each token needing to be checked:
             # one for each speculative position, and one more for the

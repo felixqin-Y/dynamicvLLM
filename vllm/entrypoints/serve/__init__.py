@@ -46,6 +46,18 @@ def register_vllm_serve_api_routers(app: FastAPI):
 
     attach_cache_router(app)
 
+    from vllm.entrypoints.serve.active_requests.api_router import (
+        attach_router as attach_active_requests_router,
+    )
+
+    attach_active_requests_router(app)
+
+    from vllm.entrypoints.serve.runtime_config.api_router import (
+        attach_router as attach_runtime_config_router,
+    )
+
+    attach_runtime_config_router(app)
+
     from vllm.entrypoints.serve.tokenize.api_router import (
         attach_router as attach_tokenize_router,
     )
